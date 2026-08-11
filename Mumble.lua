@@ -31,22 +31,32 @@ function Mumble.GetCurrentZoneKey()
 	local mapID = C_Map.GetBestMapForUnit("player")
 	if mapID and mapID > 0 then
 		local mapInfo = C_Map.GetMapInfo(mapID)
-		local mapName = mapInfo and mapInfo.name or "Map" .. mapID
-		return mapID .. "@" .. mapName
+		local mapName = mapInfo and mapInfo.name
+		return mapID .. "@" .. (mapName or "Map" .. mapID)
 	end
 
 	local name, _, _, _, _, _, _, instanceMapID = GetInstanceInfo()
 	if instanceMapID and instanceMapID > 0 then
-		local mapInfo = C_Map.GetMapInfo(instanceMapID)
-		local mapName = mapInfo and mapInfo.name or name or "Instance" .. instanceMapID
-		return instanceMapID .. "@" .. mapName
+		local info = C_Map.GetMapInfo(instanceMapID)
+		local mapName = (info and info.name) or name or GetRealZoneText() or GetZoneText()
+		return instanceMapID .. "@" .. (mapName or "Instance" .. instanceMapID)
 	end
 
 	local scenarioInfo = C_ScenarioInfo and C_ScenarioInfo.GetScenarioInfo()
 	if scenarioInfo and scenarioInfo.uiMapID and scenarioInfo.uiMapID > 0 then
 		local mapInfo = C_Map.GetMapInfo(scenarioInfo.uiMapID)
-		local mapName = mapInfo and mapInfo.name or scenarioInfo.scenarioName or "Scenario" .. scenarioInfo.uiMapID
-		return scenarioInfo.uiMapID .. "@" .. mapName
+		local mapName = mapInfo and mapInfo.name or scenarioInfo.scenarioName
+		if not mapName then
+			mapName = GetRealZoneText() or GetZoneText()
+		end
+		return scenarioInfo.uiMapID .. "@" .. (mapName or "Scenario" .. scenarioInfo.uiMapID)
+	end
+
+	-- Last resort: use zone text with best map ID
+	local fallbackID = mapID or instanceMapID or (C_ScenarioInfo and C_ScenarioInfo.GetScenarioInfo() and C_ScenarioInfo.GetScenarioInfo().uiMapID)
+	if fallbackID and fallbackID > 0 then
+		local mapName = GetRealZoneText() or GetZoneText() or ("Map" .. fallbackID)
+		return fallbackID .. "@" .. mapName
 	end
 
 	return nil
@@ -175,9 +185,57 @@ local function FormatDisplay(t, who, event, msg)
 	return string.format("[%s][%s][%s]：%s", t, who, tag, msg)
 end
 
+-- Rename zone entries with fallback names (MapX, InstanceX) to real names
+function Mumble.FixZoneNames()
+	local db = CHAT_MSG_LOG_DB
+	if not db then return end
+	for _, localeDB in pairs(db) do
+		if type(localeDB) == "table" then
+			for zk in pairs(localeDB) do
+				if zk:match("^%d+@(Map|Instance|Scenario)%d+$") then
+					local mapID = tonumber(zk:match("^(%d+)@"))
+					if mapID then
+						local info = C_Map.GetMapInfo(mapID)
+						if info and info.name and info.name ~= "" then
+							local newKey = mapID .. "@" .. info.name
+							if not localeDB[newKey] then
+								localeDB[newKey] = localeDB[zk]
+								localeDB[zk] = nil
+							else
+								-- Merge into existing real-name entry inline
+								local src, dst = localeDB[zk], localeDB[newKey]
+								if src.__timeline then
+									if not dst.__timeline then dst.__timeline = {} end
+									for _, line in ipairs(src.__timeline) do tinsert(dst.__timeline, line) end
+									sort(dst.__timeline)
+								end
+								if src.__seen then
+									dst.__seen = dst.__seen or {}
+									for dedup in pairs(src.__seen) do dst.__seen[dedup] = true end
+								end
+								for npc, events in pairs(src) do
+									if npc ~= "__timeline" and npc ~= "__seen" then
+										if not dst[npc] then dst[npc] = {} end
+										for evt, msgs in pairs(events) do
+											if not dst[npc][evt] then dst[npc][evt] = {} end
+											for _, m in ipairs(msgs) do tinsert(dst[npc][evt], m) end
+										end
+									end
+								end
+								localeDB[zk] = nil
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+end
+
 -- ── Init config on load ──────────────────────────────────────────────────────
 
 Mumble.GetConfig()
+Mumble.FixZoneNames()
 Mumble.MergeDuplicateZones()
 
 -- ── Slash command ────────────────────────────────────────────────────────────
@@ -214,7 +272,7 @@ end
 
 local f = CreateFrame("Frame")
 
-for k, v in pairs(events) do
+for _, v in pairs(events) do
 	f:RegisterEvent(v)
 end
 
@@ -231,14 +289,50 @@ f:SetScript("OnEvent", function(self, event, msg, who, ...)
 
 	local zoneKey = ZoneKeyByID(mapID, mapName)
 
-	if not CHAT_MSG_LOG_DB[playerKey][zoneKey] then
-		CHAT_MSG_LOG_DB[playerKey][zoneKey] = {
+	-- On-the-fly: fix any fallback-name entries for this mapID
+	local localeDB = CHAT_MSG_LOG_DB[playerKey]
+	for zk in pairs(localeDB) do
+		if zk:match("^" .. mapID .. "@(Map|Instance|Scenario)%d+$") then
+			local src = localeDB[zk]
+			local dst = localeDB[zoneKey]
+			if src ~= dst and type(src) == "table" then
+				if dst then
+					-- Merge fallback entry into proper-name entry
+					if src.__timeline then
+						for _, line in ipairs(src.__timeline) do tinsert(dst.__timeline, line) end
+						sort(dst.__timeline)
+					end
+					if src.__seen then
+						dst.__seen = dst.__seen or {}
+						for dedup in pairs(src.__seen) do dst.__seen[dedup] = true end
+					end
+					for npc, events in pairs(src) do
+						if npc ~= "__timeline" and npc ~= "__seen" then
+							if not dst[npc] then dst[npc] = {} end
+							for evt, msgs in pairs(events) do
+								if not dst[npc][evt] then dst[npc][evt] = {} end
+								for _, m in ipairs(msgs) do tinsert(dst[npc][evt], m) end
+							end
+						end
+					end
+				else
+					-- Just rename: move entire entry to proper key
+					localeDB[zoneKey] = src
+				end
+				localeDB[zk] = nil
+			end
+			break
+		end
+	end
+
+	if not localeDB[zoneKey] then
+		localeDB[zoneKey] = {
 			__timeline = {},
 			__seen     = {},
 		}
 	end
 
-	local zoneDB = CHAT_MSG_LOG_DB[playerKey][zoneKey]
+	local zoneDB = localeDB[zoneKey]
 
 	local dedupKey = (who or "") .. ":" .. msg
 	if zoneDB.__seen[dedupKey] then return end
