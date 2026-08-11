@@ -80,7 +80,7 @@ function Mumble.MergeDuplicateZones()
 					sort(keys)
 					local best = keys[1]
 					for _, k in ipairs(keys) do
-						if not k:find("Instance") then best = k; break end
+						if not k:find("Instance", 1, true) then best = k; break end
 					end
 
 					-- Merge data from other keys into best
@@ -99,6 +99,7 @@ function Mumble.MergeDuplicateZones()
 							end
 
 							-- Merge seen
+							dst.__seen = dst.__seen or {}
 							if src.__seen then
 								for dedup in pairs(src.__seen) do
 									dst.__seen[dedup] = true
@@ -144,28 +145,10 @@ local events = {
 }
 
 local function GetCurrentZoneID()
-	local mapID = C_Map.GetBestMapForUnit("player")
-	if mapID and mapID > 0 then
-		local mapInfo = C_Map.GetMapInfo(mapID)
-		local mapName = mapInfo and mapInfo.name or "Map" .. mapID
-		return mapID, mapName
-	end
-
-	local name, _, _, _, _, _, _, instanceMapID = GetInstanceInfo()
-	if instanceMapID and instanceMapID > 0 then
-		local mapInfo = C_Map.GetMapInfo(instanceMapID)
-		local mapName = mapInfo and mapInfo.name or name or "Instance" .. instanceMapID
-		return instanceMapID, mapName
-	end
-
-	local scenarioInfo = C_ScenarioInfo and C_ScenarioInfo.GetScenarioInfo()
-	if scenarioInfo and scenarioInfo.uiMapID and scenarioInfo.uiMapID > 0 then
-		local mapInfo = C_Map.GetMapInfo(scenarioInfo.uiMapID)
-		local mapName = mapInfo and mapInfo.name or scenarioInfo.scenarioName or "Scenario" .. scenarioInfo.uiMapID
-		return scenarioInfo.uiMapID, mapName
-	end
-
-	return nil, "UnknownZone"
+	local key = Mumble.GetCurrentZoneKey()
+	if not key then return nil, "UnknownZone" end
+	local idStr, mapName = key:match("^(%d+)@(.+)$")
+	return tonumber(idStr), mapName
 end
 
 local function ZoneKeyByID(mapID, mapName)
@@ -189,7 +172,7 @@ end
 
 local function FormatDisplay(t, who, event, msg)
 	local tag = L[event] or event
-	return "[" .. t .. "][" .. who .. "][" .. tag .. "]：" .. msg
+	return string.format("[%s][%s][%s]：%s", t, who, tag, msg)
 end
 
 -- ── Init config on load ──────────────────────────────────────────────────────
@@ -219,7 +202,7 @@ SlashCmdList["MUMBLE"] = function(input)
 			end,
 			timeout = 0,
 			hideOnEscape = true,
-		preferredIndex = 3,
+			preferredIndex = 3,
 		}
 		StaticPopup_Show("MUMBLE_RESET_ALL")
 	else
@@ -257,7 +240,7 @@ f:SetScript("OnEvent", function(self, event, msg, who, ...)
 
 	local zoneDB = CHAT_MSG_LOG_DB[playerKey][zoneKey]
 
-	local dedupKey = who .. ":" .. msg
+	local dedupKey = (who or "") .. ":" .. msg
 	if zoneDB.__seen[dedupKey] then return end
 	zoneDB.__seen[dedupKey] = true
 

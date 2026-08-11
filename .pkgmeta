@@ -18,6 +18,3 @@ ignore:
   - .gitignore
   - .gitattributes
   - .pkgmeta
-
-required-dependencies:
-  - Ace3

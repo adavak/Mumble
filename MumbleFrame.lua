@@ -111,7 +111,7 @@ local function BuildZoneNameList()
             zoneNameGroups[key] = { label = label, keys = {} }
         else
             local curLabel = zoneNameGroups[key].label
-            if curLabel:find("Instance") and not label:find("Instance") then
+            if curLabel:find("Instance", 1, true) and not label:find("Instance", 1, true) then
                 zoneNameGroups[key].label = label
             end
         end
@@ -140,7 +140,7 @@ local function RefreshTimeline()
     for _, zk in ipairs(zoneKeys) do
         local id = zk:match("^(%d+)@")
         if id then
-            if not bestKeyForID[id] or (bestKeyForID[id]:find("Instance") and not zk:find("Instance")) then
+            if not bestKeyForID[id] or (bestKeyForID[id]:find("Instance", 1, true) and not zk:find("Instance", 1, true)) then
                 bestKeyForID[id] = zk
             end
         end
@@ -279,16 +279,21 @@ end
 
 local AceGUI = LibStub("AceGUI-3.0")
 
+-- Helper: refresh zone list and select current zone
+local function RefreshAndSelectZone()
+    RefreshZoneDropdown()
+    if MumbleFrame and MumbleFrame.OnZoneChanged then
+        local dd = MumbleFrame.zoneDD
+        if dd then MumbleFrame.OnZoneChanged(dd:GetValue()) end
+    end
+end
+
 -- Main frame creation
 
 function Mumble.OpenGUI()
     if MumbleFrame then
         MumbleFrame:Show()
-        RefreshZoneDropdown()
-        if MumbleFrame.OnZoneChanged then
-            local dd = MumbleFrame.zoneDD
-            if dd then MumbleFrame.OnZoneChanged(dd:GetValue()) end
-        end
+        RefreshAndSelectZone()
         return
     end
 
@@ -431,8 +436,7 @@ function Mumble.OpenGUI()
     frame.scrollText = scrollText
     ApplyFontSize()
 
-    local resizeOnce
-    resizeOnce = frame:SetScript("OnUpdate", function()
+    frame:SetScript("OnUpdate", function()
         if textScroll:GetWidth() and textScroll:GetWidth() > 0 then
             scrollText:SetWidth(textScroll:GetWidth())
             frame:SetScript("OnUpdate", nil)
@@ -486,11 +490,17 @@ function Mumble.OpenGUI()
             button2 = L['cancel_button'],
             OnAccept = function()
                 if isZone then
-                    for _, zk2 in ipairs(GetSelZoneKeys()) do
+                    for _, zk2 in ipairs(MumbleFrame._selZoneKeys) do
                         local d = CHAT_MSG_LOG_DB[playerKey] and CHAT_MSG_LOG_DB[playerKey][zk2]
                         if d then
                             d.__timeline = {}
                             d.__seen = {}
+                            -- Also wipe per-NPC data
+                            for k in pairs(d) do
+                                if k ~= "__timeline" and k ~= "__seen" then
+                                    d[k] = nil
+                                end
+                            end
                         end
                     end
                 else
@@ -503,8 +513,9 @@ function Mumble.OpenGUI()
                             tinsert(newTimeline, line)
                         end
                     end
+                    local npcPrefix = npc .. ":"
                     for dedup in pairs(zd.__seen or {}) do
-                        if not dedup:find("^" .. npc .. ":") then
+                        if dedup:sub(1, #npcPrefix) ~= npcPrefix then
                             newSeen[dedup] = true
                         end
                     end
@@ -532,9 +543,5 @@ function Mumble.OpenGUI()
 
     -- Show and populate
     frame:Show()
-    RefreshZoneDropdown()
-    if OnZoneChanged then
-        local dd = frame.zoneDD
-        if dd then OnZoneChanged(dd:GetValue()) end
-    end
+    RefreshAndSelectZone()
 end
