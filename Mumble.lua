@@ -1,5 +1,5 @@
 --[[
-    Mumble — NPC/BOSS dialogue transcriptor
+	Mumble — NPC/BOSS dialogue transcriptor
 ]]
 
 -- ── Global namespace ──
@@ -186,48 +186,78 @@ local function FormatDisplay(t, who, event, msg)
 end
 
 -- Rename zone entries with fallback names (MapX, InstanceX) to real names
+-- Two-pass: collect first (safe for pairs() iteration), then fix
 function Mumble.FixZoneNames()
 	local db = CHAT_MSG_LOG_DB
 	if not db then return end
 	for _, localeDB in pairs(db) do
 		if type(localeDB) == "table" then
+			-- Pass 1: collect fallback keys and their resolved names
+			local toFix = {}
 			for zk in pairs(localeDB) do
 				if zk:match("^%d+@(Map|Instance|Scenario)%d+$") then
 					local mapID = tonumber(zk:match("^(%d+)@"))
 					if mapID then
 						local info = C_Map.GetMapInfo(mapID)
 						if info and info.name and info.name ~= "" then
-							local newKey = mapID .. "@" .. info.name
-							if not localeDB[newKey] then
-								localeDB[newKey] = localeDB[zk]
-								localeDB[zk] = nil
-							else
-								-- Merge into existing real-name entry inline
-								local src, dst = localeDB[zk], localeDB[newKey]
-								if src.__timeline then
-									if not dst.__timeline then dst.__timeline = {} end
-									for _, line in ipairs(src.__timeline) do tinsert(dst.__timeline, line) end
-									sort(dst.__timeline)
-								end
-								if src.__seen then
-									dst.__seen = dst.__seen or {}
-									for dedup in pairs(src.__seen) do dst.__seen[dedup] = true end
-								end
-								for npc, events in pairs(src) do
-									if npc ~= "__timeline" and npc ~= "__seen" then
-										if not dst[npc] then dst[npc] = {} end
-										for evt, msgs in pairs(events) do
-											if not dst[npc][evt] then dst[npc][evt] = {} end
-											for _, m in ipairs(msgs) do tinsert(dst[npc][evt], m) end
-										end
-									end
-								end
-								localeDB[zk] = nil
-							end
+							toFix[zk] = mapID .. "@" .. info.name
 						end
 					end
 				end
 			end
+			-- Pass 2: apply renames / merges (safe: iterating toFix, not localeDB)
+			for oldKey, newKey in pairs(toFix) do
+				if not localeDB[newKey] then
+					localeDB[newKey] = localeDB[oldKey]
+					localeDB[oldKey] = nil
+				elseif localeDB[oldKey] then
+					-- Merge into existing real-name entry
+					local src, dst = localeDB[oldKey], localeDB[newKey]
+					if src.__timeline then
+						if not dst.__timeline then dst.__timeline = {} end
+						for _, line in ipairs(src.__timeline) do tinsert(dst.__timeline, line) end
+						sort(dst.__timeline)
+					end
+					if src.__seen then
+						dst.__seen = dst.__seen or {}
+						for dedup in pairs(src.__seen) do dst.__seen[dedup] = true end
+					end
+					for npc, events in pairs(src) do
+						if npc ~= "__timeline" and npc ~= "__seen" then
+							if not dst[npc] then dst[npc] = {} end
+							for evt, msgs in pairs(events) do
+								if not dst[npc][evt] then dst[npc][evt] = {} end
+								for _, m in ipairs(msgs) do tinsert(dst[npc][evt], m) end
+							end
+						end
+					end
+					localeDB[oldKey] = nil
+				end
+			end
+		end
+	end
+end
+
+-- Remove zone entries that have no data (empty timeline + no NPCs)
+function Mumble.CleanupEmptyZones()
+	local db = CHAT_MSG_LOG_DB
+	if not db then return end
+	for _, localeDB in pairs(db) do
+		if type(localeDB) == "table" then
+			local empty = {}
+			for zk, zd in pairs(localeDB) do
+				if zk ~= "__config" and type(zd) == "table" then
+					local hasTimeline = zd.__timeline and #zd.__timeline > 0
+					if not hasTimeline then
+						local hasNPC = false
+						for k in pairs(zd) do
+							if k ~= "__timeline" and k ~= "__seen" then hasNPC = true; break end
+						end
+						if not hasNPC then tinsert(empty, zk) end
+					end
+				end
+			end
+			for _, zk in ipairs(empty) do localeDB[zk] = nil end
 		end
 	end
 end
@@ -235,8 +265,6 @@ end
 -- ── Init config on load ──────────────────────────────────────────────────────
 
 Mumble.GetConfig()
-Mumble.FixZoneNames()
-Mumble.MergeDuplicateZones()
 
 -- ── Slash command ────────────────────────────────────────────────────────────
 
@@ -270,13 +298,23 @@ end
 
 -- ── Event frame ──────────────────────────────────────────────────────────────
 
+-- Data cleanup runs on PLAYER_LOGIN, when C_Map APIs are available
 local f = CreateFrame("Frame")
 
 for _, v in pairs(events) do
 	f:RegisterEvent(v)
 end
+f:RegisterEvent("PLAYER_LOGIN")
 
 f:SetScript("OnEvent", function(self, event, msg, who, ...)
+	-- Data cleanup: run once on PLAYER_LOGIN when map APIs are ready
+	if event == "PLAYER_LOGIN" then
+		Mumble.FixZoneNames()
+		Mumble.MergeDuplicateZones()
+		Mumble.CleanupEmptyZones()
+		return
+	end
+
 	if (not event) or (not msg) then return end
 
 	if issecretvalue(msg) then return end
