@@ -1,5 +1,9 @@
 # Changelog
 
+## v2.0.8 (2026-12-02)
+
+- Updated Interface for 12.1.7.
+
 ## v2.0.5 (2026-07-30)
 
 - Font size controls (+/- buttons on top bar, persistent)

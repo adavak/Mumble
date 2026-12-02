@@ -1,4 +1,4 @@
-## Interface: 120100
+## Interface: 120107
 ## Title: Mumble Transcriptor
 ## Notes: NPC/BOSS logging utility
 ## Author: Adavak
